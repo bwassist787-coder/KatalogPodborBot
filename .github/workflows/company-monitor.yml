@@ -1,0 +1,55 @@
+name: BW Group — еженедельная проверка компаний
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Each Monday, 09:15 Europe/Moscow (Moscow is UTC+3).
+    - cron: "15 6 * * 1"
+  push:
+    paths:
+      - "monitoring/**"
+      - ".github/workflows/company-monitor.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bwg-company-monitor
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Safety checks (no real data)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r monitoring/requirements.txt
+      - name: Verify safe status handling
+        run: python -m unittest monitoring.test_monitor -v
+
+  monitor:
+    name: Weekly real INN check
+    needs: tests
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r monitoring/requirements.txt
+      - name: Check credentials and run monitoring
+        env:
+          DADATA_API_KEY: ${{ secrets.DADATA_API_KEY }}
+          MONITOR_SPREADSHEET_ID: ${{ secrets.MONITOR_SPREADSHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SOURCE_SPREADSHEET_ID: ${{ secrets.SOURCE_SPREADSHEET_ID }}
+          MONITOR_TELEGRAM_BOT_TOKEN: ${{ secrets.MONITOR_TELEGRAM_BOT_TOKEN }}
+          MONITOR_TELEGRAM_CHAT_ID: ${{ secrets.MONITOR_TELEGRAM_CHAT_ID }}
+        run: python -m monitoring.monitor
