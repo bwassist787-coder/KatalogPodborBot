@@ -1,6 +1,6 @@
 import unittest
 
-from monitoring.monitor import inn_quality, interpret
+from monitoring.monitor import inn_quality, interpret, classify_simple
 
 
 class MonitorContractTests(unittest.TestCase):
@@ -41,6 +41,27 @@ class MonitorContractTests(unittest.TestCase):
         status, risk = interpret(data, "7707083893")
         self.assertEqual(status, "Нужна проверка")
         self.assertNotEqual(status, "Действует")
+
+    def test_compact_classification_risk_first(self):
+        self.assertEqual(classify_simple("Корректный", "Банкротство",
+                                         "Юридический статус: Банкротство")[0],
+                         "КРИТИЧНО")
+        self.assertEqual(classify_simple("Корректный", "Ликвидация",
+                                         "Юридический статус: Ликвидация")[0],
+                         "РИСК")
+        self.assertEqual(classify_simple("Корректный", "Действует",
+                                         "Иные риски, включая ЗСК, не проверены")[0],
+                         "ДЕЙСТВУЕТ")
+
+    def test_invalid_inn_never_appears_valid(self):
+        status, reason = classify_simple("Ошибочный формат", "Действует", "")
+        self.assertEqual(status, "ОШИБКА ИНН")
+        self.assertIn("ИНН", reason)
+
+    def test_uncertain_company_never_auto_approved(self):
+        self.assertEqual(classify_simple("Корректный", "Не найдено",
+                                         "Нет точного совпадения ИНН")[0],
+                         "ПРОВЕРИТЬ")
 
 
 if __name__ == "__main__":
