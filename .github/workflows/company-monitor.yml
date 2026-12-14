@@ -1,10 +1,10 @@
-name: BW Group — еженедельная проверка компаний
+name: BW Group — проверка компаний пн/чт
 
 on:
   workflow_dispatch:
   schedule:
-    # Each Monday, 09:15 Europe/Moscow (Moscow is UTC+3).
-    - cron: "15 6 * * 1"
+    # Mondays and Thursdays, 09:15 Europe/Moscow (UTC+3).
+    - cron: "15 6 * * 1,4"
   push:
     paths:
       - "monitoring/**"
@@ -32,7 +32,7 @@ jobs:
         run: python -m unittest monitoring.test_monitor -v
 
   monitor:
-    name: Weekly real INN check
+    name: Mon/Thu real INN check
     needs: tests
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
