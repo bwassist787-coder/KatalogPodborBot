@@ -172,6 +172,81 @@ def notify_internal(message: str) -> None:
         log.exception("Could not send INTERNAL monitoring notice")
 
 
+
+def classify_simple(quality: str, legal_status: str, risk: str) -> tuple[str, str]:
+    """Compact 7-column view, never a substitute for confirmed ZSK."""
+    if quality != "Корректный":
+        return "ОШИБКА ИНН", "ИНН: " + quality.lower()
+    if legal_status in {"Ликвидирована", "Банкротство"}:
+        return "КРИТИЧНО", "Юридический статус: " + legal_status.lower()
+    if (legal_status in {"Ликвидация", "Реорганизация"}
+            or "недостоверност" in risk.lower()):
+        return "РИСК", risk or ("Юридический статус: " + legal_status.lower())
+    if legal_status == "Действует":
+        return "ДЕЙСТВУЕТ", "Регистрация действующая. Прочие риски не проверены"
+    return "ПРОВЕРИТЬ", risk or "Юридический статус не подтверждён"
+
+
+def run_simple(monitor, api_key: str) -> None:
+    """One-sheet format: header row 4, A:G = company, INN, result,
+    reason, last verified date, manually verified ZSK, extra notes.
+
+    Leave F/G untouched. Never overwrite manual commercial notes or ZSK.
+    No extra tabs; changes are reported in job log and optional internal chat.
+    """
+    worksheet = monitor.worksheet("Компании")
+    rows = worksheet.get("A5:G10000", value_render_option="FORMATTED_VALUE")
+    updates, alerts = [], []
+    checked, errors, bad_inns = 0, 0, 0
+    now = _stamp()
+    for rownum, row in enumerate(rows, start=5):
+        company = _values(row, 0).strip()
+        inn = _values(row, 1).strip()
+        if not company and not inn:
+            continue
+        quality = inn_quality(inn)
+        prior = _values(row, 2).strip()
+        if quality != "Корректный":
+            bad_inns += 1
+            tag, reason = classify_simple(quality, "", "")
+            if prior != tag or _values(row, 3) != reason:
+                updates.append({"range": f"'Компании'!C{rownum}:D{rownum}",
+                                "values": [[tag, reason]]})
+            # No API contact and no fabricated 'last checked' timestamp.
+            continue
+        try:
+            legal, risk = interpret(lookup(inn, api_key), inn)
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403, 429):
+                raise SystemExit("DaData authentication/quota HTTP " + str(error.code)
+                                 + ". Previously verified statuses retained.") from error
+            errors += 1
+            log.warning("DaData failed for row %d: HTTP %d", rownum, error.code)
+            continue
+        except Exception as error:
+            errors += 1
+            log.warning("Lookup failed for row %d: %s", rownum, type(error).__name__)
+            continue
+        tag, reason = classify_simple(quality, legal, risk)
+        updates.append({"range": f"'Компании'!C{rownum}:E{rownum}",
+                        "values": [[tag, reason, now[:10]]]})
+        checked += 1
+        if prior not in ("", "ПРОВЕРИТЬ", "ОШИБКА ИНН") and prior != tag:
+            alerts.append(f"{company} ({inn}): {prior} → {tag}; {reason}")
+        if prior in ("", "ПРОВЕРИТЬ") and tag in ("КРИТИЧНО", "РИСК"):
+            alerts.append(f"{company} ({inn}): выявлен {tag}; {reason}")
+        time.sleep(0.13)
+    if updates:
+        _batch_update(monitor, updates)
+    log.info("Compact monitor checked=%d, API-errors=%d, invalid INNs=%d, status changes=%d",
+             checked, errors, bad_inns, len(alerts))
+    if alerts:
+        notify_internal("BW Group · Риски компаний\n" + "\n".join(alerts[:25])
+                        + (f"\nЕщё {len(alerts)-25} — см. таблицу." if len(alerts)>25 else ""))
+    if errors:
+        raise SystemExit(f"DaData unavailable for {errors} companies; "
+                         "the last verified dates for those companies were retained.")
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     api_key = os.environ.get("DADATA_API_KEY", "").strip()
@@ -189,6 +264,13 @@ def main():
     )
     sheets = gspread.authorize(credentials)
     monitor = sheets.open_by_key(spreadsheet_id)
+    try:
+        monitor.worksheet("Компании")
+    except gspread.WorksheetNotFound:
+        pass
+    else:
+        run_simple(monitor, api_key)
+        return
     registry = monitor.worksheet(SHEET_NAME)
     source_rows = monitor.worksheet("Исходные строки")
     history = monitor.worksheet(HISTORY_NAME)
